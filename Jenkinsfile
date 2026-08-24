@@ -1,4 +1,3 @@
- Jekinsfile
 pipeline {
     agent any
 
@@ -6,45 +5,70 @@ pipeline {
         SONARQUBE = 'sonarqube'
         SCANNER = 'SonarScanner'
         SONAR_PROJECT_KEY = 'hello-python'
-        SONAR_API_TOKEN = credentials('sonar-token')  // Jenkins secret
-        SONAR_HOST_URL = ‘35.244.10.243’ //Jenkin VM IP
+
+        // Jenkins credential ID
+        SONAR_API_TOKEN = credentials('sonar-token')
+
+        // Current Jenkins VM
+        SONAR_HOST_URL = 'http://34.14.129.146:9000'
+
+        // Current App VM
+        APP_VM = '34.47.176.191'
+        APP_USER = 'nirja925'
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 git branch: 'main',
-                    url: 'https://github.com/nirja07/hello-python.git'  //github username
+                    url: 'https://github.com/nirja07/hello-python.git'
             }
         }
 
-        stage('Install & Run Tests') {
+        stage('Build') {
             steps {
                 sh '''
-                  echo "Installing dependencies..."
-                  python3 -m pip install --upgrade pip
-                  pip3 install --user -r requirements.txt
-                  
-                  echo " Running tests..."
-                  python3 -m pytest -q
+                    echo "Building application..."
+                    python3 -m pip install --user -r requirements.txt
+                    echo "Build completed."
                 '''
             }
         }
 
-        stage('SonarQube Analysis (Async)') {
+        stage('Test') {
+            steps {
+                sh '''
+                    echo "Running tests..."
+                    python3 -m pytest -q
+                '''
+            }
+        }
+
+        stage('SonarQube Analysis') {
             steps {
                 withSonarQubeEnv("${SONARQUBE}") {
                     withEnv(["PATH+SONAR=${tool SCANNER}/bin"]) {
                         sh '''
-                          echo "Running SonarQube scan asynchronously..."
-                          sonar-scanner \
-                            -Dsonar.projectKey=$SONAR_PROJECT_KEY \
-                            -Dsonar.sources=. \
-                            -Dsonar.host.url=$SONAR_HOST_URL \
-                            -Dsonar.login=$SONAR_API_TOKEN \
-                            -Dsonar.python.version=3.10
+                            echo "Running SonarQube analysis..."
+
+                            sonar-scanner \
+                              -Dsonar.projectKey=$SONAR_PROJECT_KEY \
+                              -Dsonar.sources=. \
+                              -Dsonar.host.url=$SONAR_HOST_URL \
+                              -Dsonar.token=$SONAR_API_TOKEN
+
+                            echo "SonarQube analysis completed."
                         '''
                     }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
                 }
             }
         }
@@ -53,33 +77,26 @@ pipeline {
             steps {
                 sshagent(credentials: ['gce-ssh']) {
                     sh '''
-                        echo "Deploying with systemd..."
+                        echo "Deploying application to App VM..."
 
-                        ssh -o StrictHostKeyChecking=no nirja925@35.235.248.82"mkdir -p /home/nirja925/app"    //appvm (to check IP address whoami)
-                        scp -o StrictHostKeyChecking=no -r * nirja925@35.235.248.82:/home/nirja925/app/
+                        ssh -o StrictHostKeyChecking=no \
+                            ${APP_USER}@${APP_VM} \
+                            "mkdir -p /home/${APP_USER}/app"
 
-                        ssh -o StrictHostKeyChecking=no aditidraut46@35.235.248.82"
-                          sudo systemctl daemon-reload &&
-                          sudo systemctl restart flaskapp &&
-                          sudo systemctl enable flaskapp
-                        "
+                        scp -o StrictHostKeyChecking=no -r \
+                            app.py requirements.txt \
+                            ${APP_USER}@${APP_VM}:/home/${APP_USER}/app/
 
-                        echo "Deployment complete. Check: curl http://35.235.248.82:8080"
+                        echo "Files copied successfully."
+
+                        ssh -o StrictHostKeyChecking=no \
+                            ${APP_USER}@${APP_VM} \
+                            "sudo systemctl daemon-reload && \
+                             sudo systemctl restart flaskapp && \
+                             sudo systemctl enable flaskapp"
+
+                        echo "Deployment completed."
                     '''
-                }
-            }
-        }
-
-        stage('Optional: Check SonarQube Quality Gate') {
-            steps {
-                script {
-                    echo "Fetching SonarQube Quality Gate result (non-blocking)..."
-                    sh """
-                      curl -s -u $SONAR_API_TOKEN: \
-                        "$SONAR_HOST_URL/api/qualitygates/project_status?projectKey=$SONAR_PROJECT_KEY" \
-                        | jq '.projectStatus.status'
-                    """
-                    echo "You can manually inspect the SonarQube dashboard for full details."
                 }
             }
         }
@@ -87,10 +104,11 @@ pipeline {
 
     post {
         success {
-            echo " Pipeline Succeeded"
+            echo 'Pipeline Succeeded'
         }
+
         failure {
-            echo " Pipeline Failed"
+            echo 'Pipeline Failed'
         }
     }
 }
